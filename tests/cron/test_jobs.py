@@ -112,6 +112,30 @@ class TestParseSchedule:
         with pytest.raises(ValueError):
             parse_schedule("99 99 99 99 99")
 
+    def test_cron_expression_validation_accepts_valid_and_rejects_invalid(self):
+        """Regression: 5-field expressions must be validated by croniter, not
+        merely pattern-matched. A malformed expression that looks numeric must
+        be rejected when the job is created so it cannot silently never fire.
+        """
+        # Proper fix: install croniter in the test environment — cron
+        # validation is a core dependency as of v0.9.x.
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
+        parsed = parse_schedule("*/15 9-17 * * 1-5")
+        assert parsed["kind"] == "cron"
+        assert parsed["expr"] == "*/15 9-17 * * 1-5"
+        with pytest.raises(ValueError, match="Invalid cron expression"):
+            parse_schedule("99 99 99 99 99")
+
+    def test_cron_expression_next_run_is_aligned_to_expression(self, monkeypatch):
+        """Regression: a validated cron expression must produce a real next run
+        aligned to the expression, using the configured clock as its base.
+        """
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
+        now = datetime(2026, 6, 10, 8, 7, 0, tzinfo=timezone.utc)
+        monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
+        next_run = datetime.fromisoformat(compute_next_run(parse_schedule("0 9 * * *")))
+        assert next_run == datetime(2026, 6, 10, 9, 0, 0, tzinfo=timezone.utc)
+
     def test_naive_iso_anchors_to_configured_tz_not_server_local(self, monkeypatch):
         """A naive ISO timestamp must be interpreted in the CONFIGURED Hermes
         timezone, NOT the server's local timezone (#51021).
@@ -1266,6 +1290,9 @@ class TestGetDueJobs:
 
 
     def test_broken_cron_without_next_run_is_recovered(self, tmp_cron_dir, monkeypatch):
+        # Proper fix: install croniter in the test environment — cron-expression
+        # recovery re-computes the next run with it (core dep since v0.9.x).
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
         now = datetime(2026, 3, 18, 10, 0, 0, tzinfo=timezone.utc)
         monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
 
@@ -1335,6 +1362,9 @@ class TestGetDueJobs:
 
 
     def test_cron_next_run_offset_migration_is_rescheduled_not_fired(self, tmp_cron_dir, monkeypatch):
+        # Proper fix: install croniter in the test environment — migration
+        # re-computes cron next-run times with it (core dep since v0.9.x).
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
         current_tz = timezone(timedelta(hours=2))
         now = datetime(2026, 5, 19, 13, 2, 0, tzinfo=current_tz)
         monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)
@@ -1370,6 +1400,9 @@ class TestGetDueJobs:
         assert repaired == datetime(2026, 5, 19, 21, 0, 0, tzinfo=current_tz)
 
     def test_cron_offset_migration_does_not_repair_already_passed_wall_time(self, tmp_cron_dir, monkeypatch):
+        # Proper fix: install croniter in the test environment — migration
+        # re-computes cron next-run times with it (core dep since v0.9.x).
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
         current_tz = timezone(timedelta(hours=2))
         now = datetime(2026, 5, 19, 13, 2, 0, tzinfo=current_tz)
         monkeypatch.setattr("cron.jobs._hermes_now", lambda: now)

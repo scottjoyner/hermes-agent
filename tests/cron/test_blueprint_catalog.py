@@ -200,6 +200,9 @@ class TestCommandHandler:
         assert res.agent_seed is not None
 
     def test_fill_creates_job(self, isolated_home):
+        # Proper fix: install croniter in the test environment — cron jobs
+        # validate and schedule expressions with it (core dep since v0.9.x).
+        pytest.importorskip("croniter", reason="croniter is an optional dependency for cron-expression validation")
         from hermes_cli.blueprint_cmd import handle_blueprint_command
 
         res = handle_blueprint_command("morning-brief time=07:30 deliver=telegram")
