@@ -184,7 +184,7 @@ class TestMalformedAndWrongTypedFailClosed:
     def test_non_array_json_is_not_decoded(self, raw):
         assert _canonical_skills(skill=raw) == [raw]
 
-    @pytest.mark.parametrize("bad", [5, 3.5, object()])
+    @pytest.mark.parametrize("bad", [5, 3.5, object(), {}, {"alpha": True}])
     def test_wrong_typed_skills_container_raises(self, bad):
         with pytest.raises(TypeError):
             _canonical_skills(skills=bad)
@@ -207,3 +207,86 @@ class TestMalformedAndWrongTypedFailClosed:
         assert result["success"] is False
         stored = json.loads(isolated_cron.joinpath("jobs.json").read_text(encoding="utf-8"))
         assert stored["jobs"][0]["skills"] == ["original"]
+
+
+class TestStrictNamesAndExplicitPrecedence:
+    """Only real string names survive; an empty `skills` defers to `skill`."""
+
+    def test_non_string_entries_in_decoded_json_are_dropped(self):
+        # '[null, 3]' used to become ['3'] — a name that can never resolve.
+        assert _canonical_skills("[null, 3]") == []
+        assert _canonical_skills('["alpha", null, 3, ["nested"], {"k": "v"}]') == ["alpha"]
+
+    def test_non_string_entries_in_skills_list_are_dropped(self):
+        assert _canonical_skills(skills=["alpha", 3, None, {"k": "v"}]) == ["alpha"]
+
+    def test_dict_container_is_rejected(self):
+        with pytest.raises(TypeError):
+            _canonical_skills(skills={"alpha": True})
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"skill": "alpha", "skills": []},
+            {"skill": '["alpha"]', "skills": []},
+            {"skill": "alpha", "skills": "   "},
+            {"skill": "alpha", "skills": [None, 3]},
+        ],
+    )
+    def test_empty_skills_falls_back_to_singular_skill(self, kwargs):
+        assert _canonical_skills(**kwargs) == ["alpha"]
+
+    def test_nonempty_skills_still_wins_over_singular_skill(self):
+        assert _canonical_skills("alpha", ["beta"]) == ["beta"]
+
+    def test_cronjob_create_empty_skills_uses_skill(self, isolated_cron):
+        result = json.loads(
+            cronjob(
+                action="create",
+                schedule="every 1h",
+                prompt="hello",
+                skill="alpha",
+                skills=[],
+            )
+        )
+        assert result["success"] is True
+        assert result["job"]["skills"] == ["alpha"]
+        stored = json.loads(isolated_cron.joinpath("jobs.json").read_text(encoding="utf-8"))
+        assert stored["jobs"][0]["skills"] == ["alpha"]
+
+    def test_cronjob_update_empty_skills_without_skill_clears(self, isolated_cron):
+        created = json.loads(cronjob(action="create", schedule="every 1h", skill="alpha"))
+        updated = json.loads(
+            cronjob(action="update", job_id=created["job_id"], skills=[])
+        )
+        assert updated["success"] is True
+        assert updated["job"]["skills"] == []
+        assert updated["job"]["skill"] is None
+        stored = json.loads(isolated_cron.joinpath("jobs.json").read_text(encoding="utf-8"))
+        assert stored["jobs"][0]["skills"] == []
+
+    def test_cronjob_update_empty_skills_with_skill_sets_it(self, isolated_cron):
+        created = json.loads(cronjob(action="create", schedule="every 1h", skill="alpha"))
+        updated = json.loads(
+            cronjob(
+                action="update",
+                job_id=created["job_id"],
+                skill="beta",
+                skills=[],
+            )
+        )
+        assert updated["success"] is True
+        assert updated["job"]["skills"] == ["beta"]
+
+    def test_cronjob_create_rejects_dict_skills(self, isolated_cron):
+        result = json.loads(
+            cronjob(
+                action="create",
+                schedule="every 1h",
+                prompt="hello",
+                skills={"alpha": True},
+            )
+        )
+        assert result["success"] is False
+        assert result["error"]
+        assert not isolated_cron.joinpath("jobs.json").exists()

@@ -2442,7 +2442,6 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     """
     user_prompt = str(job.get("prompt") or "")
     prompt = user_prompt
-    skills = job.get("skills")
     # True when runtime-collected DATA (script stdout, upstream-job output)
     # has been injected into the prompt. Data content legitimately quotes
     # command-shape strings (a triage feed ingesting a bug report that
@@ -2542,13 +2541,13 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         "findings normally, or say [SILENT] and nothing more.]\n\n"
     )
     prompt = cron_hint + prompt
-    if skills is None:
-        legacy = job.get("skill")
-        skills = [legacy] if legacy else []
-    elif isinstance(skills, str):
-        skills = [skills]
+    # Normalize at read time, not just when a job is created/updated via the
+    # tool: already-persisted legacy jobs can still hold a JSON-encoded array
+    # in `skill`/`skills` (e.g. '["portfolio-ops"]'). Reuse the tool's canonical
+    # helper so runtime loading matches what `cronjob(action='list')` shows.
+    from tools.cronjob_tools import _canonical_skills
 
-    skill_names = [str(name).strip() for name in skills if str(name).strip()]
+    skill_names = _canonical_skills(job.get("skill"), job.get("skills"))
     if not skill_names:
         return _scan_assembled_cron_prompt(
             prompt,

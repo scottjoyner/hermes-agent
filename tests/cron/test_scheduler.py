@@ -3425,6 +3425,47 @@ class TestBuildJobPromptMissingSkill:
         assert "go" in result
 
 
+class TestBuildJobPromptLegacySkillEncoding:
+    """Already-persisted legacy jobs must be normalized at read time too."""
+
+    def test_json_encoded_skill_is_decoded_before_skill_view(self):
+        seen_names: list[str] = []
+
+        def _skill_view(name: str) -> str:
+            seen_names.append(name)
+            return json.dumps({"success": True, "content": f"Content for {name}."})
+
+        # Shape of a legacy job record: the JSON array lives inside both the
+        # singular field and the plural field, never decoded by a tool call.
+        job = {
+            "id": "legacy-job",
+            "name": "legacy job",
+            "prompt": "go",
+            "skill": '["portfolio-ops"]',
+            "skills": ['["portfolio-ops"]'],
+        }
+        with patch("tools.skills_tool.skill_view", side_effect=_skill_view):
+            result = _build_job_prompt(job)
+
+        assert seen_names == ["portfolio-ops"]
+        assert "Content for portfolio-ops." in result
+        assert '["portfolio-ops"]' not in result
+
+    def test_singular_legacy_skill_without_skills_field(self):
+        seen_names: list[str] = []
+
+        def _skill_view(name: str) -> str:
+            seen_names.append(name)
+            return json.dumps({"success": True, "content": "Legacy content."})
+
+        job = {"id": "legacy-job", "prompt": "go", "skill": '["portfolio-ops"]'}
+        with patch("tools.skills_tool.skill_view", side_effect=_skill_view):
+            result = _build_job_prompt(job)
+
+        assert seen_names == ["portfolio-ops"]
+        assert "Legacy content." in result
+
+
 class TestBuildJobPromptAbsoluteSkillPath:
     """Cron jobs may store absolute skill paths; normalize before skill_view."""
 

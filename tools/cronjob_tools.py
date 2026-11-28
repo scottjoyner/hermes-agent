@@ -355,17 +355,19 @@ def _repeat_display(job: Dict[str, Any]) -> str:
     return f"{completed}/{times}" if completed else f"{times} times"
 
 
-def _canonical_skills(skill: Optional[str] = None, skills: Optional[Any] = None) -> List[str]:
-    if skills is None:
-        raw_items = [skill] if skill else []
-    elif isinstance(skills, str):
-        raw_items = [skills]
-    else:
-        raw_items = list(skills)
+def _skill_names_from_items(raw_items: Any) -> List[str]:
+    """Extract valid skill names from an iterable of candidate values.
 
+    Only non-empty strings are skill names. Values that are not strings (or a
+    JSON array that decodes to a non-string) are dropped rather than
+    stringified — coercing ``null``/numbers would create junk names that can
+    never resolve to an installed skill (e.g. ``'[null, 3]'`` -> ``['3']``).
+    """
     normalized: List[str] = []
     for item in raw_items:
-        text = str(item or "").strip()
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
         if not text:
             continue
         # Some legacy jobs stored a JSON-encoded array inside a string (e.g.
@@ -378,12 +380,46 @@ def _canonical_skills(skill: Optional[str] = None, skills: Optional[Any] = None)
                 decoded = None
             if isinstance(decoded, list):
                 for entry in decoded:
-                    name = str(entry or "").strip()
+                    if not isinstance(entry, str):
+                        continue
+                    name = entry.strip()
                     if name and name not in normalized:
                         normalized.append(name)
                 continue
         if text not in normalized:
             normalized.append(text)
+    return normalized
+
+
+def _canonical_skills(skill: Optional[str] = None, skills: Optional[Any] = None) -> List[str]:
+    """Normalize legacy/single-skill and multi-skill inputs into a unique list.
+
+    Precedence: an explicit, non-empty ``skills`` value wins over the legacy
+    singular ``skill`` field. An explicitly empty ``skills`` value (``[]``, an
+    empty string, or a container holding no valid names) is treated as
+    "not supplied" when ``skill`` is present — clients often send ``skills:
+    []`` as a default alongside ``skill``, and silently dropping the named
+    skill would surprise the caller. To *clear* skills, pass ``skills=[]``
+    without ``skill`` (the documented update path).
+
+    Malformed shapes fail closed: wrong-typed ``skills`` containers raise
+    ``TypeError`` (caught at the tool boundary), and non-string entries are
+    ignored instead of being stringified into unusable names.
+    """
+    if skills is None:
+        raw_items: Any = ()
+    elif isinstance(skills, (str, list, tuple)):
+        raw_items = [skills] if isinstance(skills, str) else skills
+    else:
+        raise TypeError(
+            f"skills must be a string, list, or tuple, got {type(skills).__name__}"
+        )
+
+    normalized = _skill_names_from_items(raw_items)
+    if not normalized and skill is not None:
+        # Legacy singular field is the fallback when `skills` is absent or
+        # carries no usable names (including an explicit empty list).
+        normalized = _skill_names_from_items([skill])
     return normalized
 
 
@@ -959,7 +995,7 @@ To stop a job the user no longer wants: first action='list' to find the job_id, 
 
 Jobs run in a fresh session with no current-chat context, so prompts must be self-contained.
 If skills are provided on create, the future cron run loads those skills in order, then follows the prompt as the task instruction.
-On update, passing skills=[] clears attached skills.
+On update, passing skills=[] without skill clears attached skills.
 
 NOTE: The agent's final response is auto-delivered to the target. Put the primary
 user-facing content in the final response. Cron jobs run autonomously with no user
@@ -1000,7 +1036,12 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
             "skills": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional ordered list of skill names to load before executing the cron prompt. On update, pass an empty array to clear attached skills."
+                "description": (
+                    "Optional ordered list of skill names to load before executing the cron prompt. "
+                    "When both skill and skills are supplied, a non-empty skills list wins; "
+                    "an empty skills list is treated as unset and skill is used instead. "
+                    "On update, pass an empty array WITHOUT skill to clear attached skills."
+                )
             },
             "script": {
                 "type": "string",
