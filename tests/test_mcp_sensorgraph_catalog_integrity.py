@@ -33,6 +33,34 @@ SOURCE_COMMITS = (
 
 WRITE_MARKERS = ("set_", "write_", "create_", "delete_", "update_", "ingest", "mutate")
 
+# The recovered entry points at an unreachable host. Its address must be
+# supplied by the operator at install time, never baked into a public catalog.
+DEAD_HOST_MARKERS = ("x1-370",)
+
+# Substrings that turn a manifest key into a credential carrier. The entry is
+# committed and public, so no credential field may appear at any nesting level.
+CREDENTIAL_KEY_MARKERS = (
+    "password",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "credential",
+    "authorization",
+    "cookie",
+)
+
+
+def _flatten_keys(node):
+    """Yield every mapping key in a nested YAML structure."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _flatten_keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _flatten_keys(value)
+
 
 def _manifest() -> dict:
     assert MANIFEST.is_file(), f"missing recovered catalog entry: {MANIFEST}"
@@ -92,3 +120,47 @@ def test_sensorgraph_entry_keeps_source_commit_refs():
     assert isinstance(source, str)
     for sha in SOURCE_COMMITS:
         assert sha in source, f"lost provenance ref {sha}"
+
+
+def test_sensorgraph_endpoint_is_operator_supplied():
+    """The dead host's address must be supplied at install time, not committed.
+
+    A literal URL would either point at the unreachable x1-370 host or embed a
+    live endpoint (and possibly credentials) in a public catalog entry. The
+    placeholder must be documented in ``post_install`` so operators can set it.
+    """
+    data = _manifest()
+    url = data["transport"]["url"]
+    assert isinstance(url, str) and url, "missing operator-supplied endpoint"
+    assert url.startswith("${") and url.endswith("}"), (
+        f"endpoint must be an env placeholder, got {url!r}"
+    )
+    assert "://" not in url, f"hardcoded endpoint in catalog entry: {url!r}"
+    for marker in DEAD_HOST_MARKERS:
+        assert marker.lower() not in url.lower(), (
+            f"unreachable host baked into endpoint: {url!r}"
+        )
+    env_name = url[2:-1]
+    assert env_name.isidentifier(), f"bad placeholder name: {url!r}"
+    assert f"Set {env_name}" in data["post_install"], (
+        f"endpoint placeholder {env_name!r} not documented for operators"
+    )
+
+
+def test_sensorgraph_declares_no_credentials():
+    """No credential field may be added anywhere in the public catalog entry.
+
+    ``auth.type: none`` alone is not enough: a later edit could add a token,
+    secret or header next to it (or nest one under ``transport``) while the
+    existing presence check still passes. Reject credential-shaped keys
+    recursively so the entry stays safe to ship and review.
+    """
+    data = _manifest()
+    assert data["auth"] == {"type": "none"}, (
+        f"auth must stay credential-free: {data['auth']!r}"
+    )
+    for key in _flatten_keys(data):
+        assert isinstance(key, str)
+        lowered = key.lower()
+        for marker in CREDENTIAL_KEY_MARKERS:
+            assert marker not in lowered, f"credential field in catalog entry: {key!r}"
