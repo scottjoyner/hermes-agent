@@ -1,0 +1,42 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: sensorgraph
+description: >-
+  Recovered read-only graph/sensing MCP bridge from host x1-370 (now
+  unreachable). Only the evidence-backed read-only status surface is listed.
+source: >-
+  Recovered from committed history, not a live endpoint:
+  565d4addc0944a34e79f057de3ecbd62c2be7d14 (regression test naming the
+  remote graph/sensing MCP and its read-only `sensing_status` tool),
+  438c10902860038a105db97ad8fe8614d9b85798 (committed tool-listing research
+  data), 356b37dfa71a98d399f44ff73cd2b6d50feed9e9 (catalog pins).
+
+# The original host (x1-370) is dead. No verified endpoint survived, so the
+# url is supplied by the operator rather than guessed here. The bridge is a
+# hosted HTTP MCP; no install step or credentials were recovered.
+transport:
+  type: http
+  url: "${SENSORGRAPH_MCP_URL}"
+
+auth:
+  type: none
+
+# Tool selection at install time:
+# Do NOT infer capabilities from the dead host. The only tool recoverable
+# from committed evidence is `sensing_status` (read-only status inspection,
+# source commit 565d4addc0944a34e79f057de3ecbd62c2be7d14). No mutation,
+# graph-write, or ingest tool is asserted. Probe the live server before
+# opting into anything else.
+tools:
+  default_enabled:
+    - sensing_status
+
+post_install: |
+  Host x1-370 is unreachable. Set SENSORGRAPH_MCP_URL to the HTTP MCP endpoint
+  of a reachable SensorGraph bridge before connecting; nothing else about the
+  server (including further tool names) is recovered or asserted here.
+
+  Re-run the tool checklist any time with:
+    hermes mcp configure sensorgraph
