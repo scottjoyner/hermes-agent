@@ -252,3 +252,73 @@ def test_sensorgraph_cannot_gain_auth_or_write_capabilities(monkeypatch):
         with pytest.raises(AssertionError) as excinfo:
             run_contract(candidate)
         assert str(excinfo.value), f"{label} was rejected without a reason"
+
+
+def test_sensorgraph_advertised_tool_set_is_exactly_sensing_status(monkeypatch):
+    """Pin the advertised tool set itself, not just its allowlisted subset.
+
+    The guards above check subsets (``enabled <= READ_ONLY_TOOLS``) and
+    section names, but never assert the exact set of tools an operator is
+    offered. A later edit could add a second, innocuous-looking tool under a
+    future ``always_enabled`` selection key -- which the current manifest
+    loader silently ignores -- while leaving ``default_enabled`` untouched and
+    every existing guard green.
+
+    This test reads the committed manifest as text through the shared reader
+    (no network, file edits or model loads), asserts the advertised set is
+    exactly ``{"sensing_status"}``, and proves with in-memory candidates that
+    an ``always_enabled`` section or any second advertised tool breaks the
+    contract.
+    """
+    committed = _manifest()
+
+    def advertised(data):
+        tools = data["tools"]
+        assert isinstance(tools, dict), f"tools must be a mapping: {tools!r}"
+        assert set(tools) <= ALLOWED_TOOL_SECTIONS, (
+            f"unrecognized tool-selection section(s): "
+            f"{set(tools) - ALLOWED_TOOL_SECTIONS}"
+        )
+        names = []
+        for section, section_names in tools.items():
+            assert isinstance(section_names, list), f"{section} is not a list"
+            names.extend(section_names)
+        return names
+
+    def run_contract(candidate):
+        # Point the guards' file read at this in-memory candidate.
+        monkeypatch.setattr(sys.modules[__name__], "_manifest", lambda: candidate)
+        test_sensorgraph_defaults_are_read_only()
+        test_sensorgraph_declares_no_other_tool_surface()
+        names = advertised(candidate)
+        assert len(names) == len(READ_ONLY_TOOLS), (
+            f"advertised tool set widened: {names!r}"
+        )
+        assert set(names) == READ_ONLY_TOOLS, (
+            f"advertised tool set drifted: {set(names) - READ_ONLY_TOOLS}"
+        )
+        assert "always_enabled" not in candidate["tools"], (
+            "always_enabled would advertise tools outside the default set"
+        )
+        return names
+
+    # Baseline: the committed entry advertises exactly one read-only tool.
+    assert run_contract(committed) == ["sensing_status"]
+
+    drifts = {
+        "always_enabled advertising the known tool": lambda d: d["tools"].update(
+            always_enabled=["sensing_status"]
+        ),
+        "always_enabled advertising a second tool": lambda d: d["tools"].update(
+            always_enabled=["graph_status"]
+        ),
+        "second default-enabled tool": lambda d: d["tools"]["default_enabled"].append(
+            "graph_status"
+        ),
+    }
+    for label, apply in drifts.items():
+        candidate = copy.deepcopy(committed)
+        apply(candidate)
+        with pytest.raises(AssertionError) as excinfo:
+            run_contract(candidate)
+        assert str(excinfo.value), f"{label} was rejected without a reason"
