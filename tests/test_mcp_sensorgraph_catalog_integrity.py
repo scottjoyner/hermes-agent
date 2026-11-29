@@ -50,6 +50,21 @@ CREDENTIAL_KEY_MARKERS = (
     "cookie",
 )
 
+# Only these top-level sections belong in the recovered entry. Every guard
+# above scopes itself to a known section; an undeclared top-level key that the
+# installer honors (``capabilities``, ``permissions``, ``install``, ``headers``)
+# could widen the exposed surface without any of those checks seeing it.
+ALLOWED_TOP_LEVEL_KEYS = frozenset({
+    "manifest_version",
+    "name",
+    "description",
+    "source",
+    "transport",
+    "auth",
+    "tools",
+    "post_install",
+})
+
 
 def _flatten_keys(node):
     """Yield every mapping key in a nested YAML structure."""
@@ -164,3 +179,17 @@ def test_sensorgraph_declares_no_credentials():
         lowered = key.lower()
         for marker in CREDENTIAL_KEY_MARKERS:
             assert marker not in lowered, f"credential field in catalog entry: {key!r}"
+
+
+def test_sensorgraph_declares_no_extra_top_level_surface():
+    """No top-level section beyond the known recovery fields may be added.
+
+    Pinning ``tools``, ``auth`` and ``transport`` is not enough: a regression
+    could add a new top-level key that the installer honors (extra write
+    capabilities, an install hook, request headers) while every existing
+    section-scoped check still passes. Reject the whole undeclared surface.
+    """
+    data = _manifest()
+    assert set(data) <= ALLOWED_TOP_LEVEL_KEYS, (
+        f"unrecognized catalog section(s): {set(data) - ALLOWED_TOP_LEVEL_KEYS}"
+    )
