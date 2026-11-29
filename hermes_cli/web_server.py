@@ -19836,9 +19836,17 @@ async def post_agent_plugin_install(request: Request, body: _AgentPluginInstallB
 
 
 def _validate_plugin_name(name: str) -> str:
-    """Reject path-traversal attempts in plugin name URL parameters."""
+    """Reject path-traversal attempts in plugin name URL parameters.
+
+    Mirrors ``plugins_cmd._sanitize_plugin_name(allow_subdir=True)``:
+    leading/trailing slashes are trimmed (namespaced keys like
+    ``observability/langfuse`` keep their inner slash), while ``..`` and
+    backslashes are refused. ``.`` is refused too — after slash-trimming it
+    would point at the plugins directory itself, the same footgun the CLI
+    helper guards against.
+    """
     name = name.strip("/")
-    if not name or ".." in name or "\\" in name:
+    if not name or name == "." or ".." in name or "\\" in name:
         raise HTTPException(status_code=400, detail="Invalid plugin name.")
     return name
 
