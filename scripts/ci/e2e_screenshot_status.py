@@ -38,7 +38,10 @@ def _base_screenshot_names(path: Path | None) -> set[str] | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        # A truncated / non-UTF-8 / unreadable artifact must not fail the
+        # whole review job — treat it like a missing baseline (never guess
+        # newness from an unreadable manifest).
         return None
     names = data.get("screenshot_names", []) if isinstance(data, dict) else []
     if not isinstance(data, dict) or not isinstance(names, list):

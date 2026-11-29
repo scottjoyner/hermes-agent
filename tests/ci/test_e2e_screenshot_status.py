@@ -39,6 +39,17 @@ def test_status_selects_only_new_explicit_screenshots_and_all_diffs(tmp_path):
     assert result["link"] == "https://github.test/artifacts/1"
 
 
+def test_unreadable_base_manifest_is_treated_as_unavailable(tmp_path):
+    """A corrupt baseline must never crash the job or invent new screenshots."""
+    base_manifest = tmp_path / "main-manifest.json"
+    base_manifest.write_bytes(b'{"screenshot_names": ["bad\xffname"]}')
+    assert _mod._base_screenshot_names(base_manifest) is None
+
+    (tmp_path / "explicit-proof.png").write_bytes(b"png")
+    selection = _mod.select_evidence(tmp_path, base_manifest)
+    assert selection == {"screenshots": [], "diffs": []}
+
+
 def test_cli_output_ends_with_newline_for_github_output_delimiter(tmp_path, monkeypatch):
     output = tmp_path / "review-status.json"
     manifest = tmp_path / "main-manifest.json"
