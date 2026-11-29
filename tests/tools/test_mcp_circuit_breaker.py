@@ -569,3 +569,69 @@ def test_initial_connect_budget_parks_instead_of_exiting_then_revives(monkeypatc
             run_task.cancel()
 
     asyncio.run(_scenario())
+
+
+def test_successful_call_after_timeouts_clears_breaker_and_restores_route(monkeypatch):
+    """Timeouts charge the breaker, but the first successful call must fully
+    recover the route: clear the consecutive-error count, drop the
+    breaker-open timestamp, and stop short-circuiting later calls.
+
+    No live MCP server is involved — the loop runner is patched to time out
+    for the first few calls and then return a clean result.
+    """
+    from tools import mcp_tool
+    from tools.mcp_tool import _make_tool_handler
+
+    name = "remote-graph-mcp"
+    server = mcp_tool.MCPServerTask(name)
+    server.session = MagicMock()
+    monkeypatch.setitem(mcp_tool._servers, name, server)
+    monkeypatch.setitem(mcp_tool._server_error_counts, name, 0)
+    monkeypatch.delitem(mcp_tool._server_breaker_opened_at, name, raising=False)
+
+    threshold = mcp_tool._CIRCUIT_BREAKER_THRESHOLD
+    calls = {"n": 0}
+
+    def _loop_runner(coro_or_factory, timeout=None):
+        # Honor the real runner's callable-vs-coroutine contract without
+        # awaiting anything (there is no live MCP session here).
+        if callable(coro_or_factory):
+            coro_or_factory().close()
+        calls["n"] += 1
+        if calls["n"] <= threshold:
+            raise TimeoutError(f"MCP call timed out after {timeout}s")
+        return json.dumps({"result": "sensing ok"})
+
+    monkeypatch.setattr(mcp_tool, "_run_on_mcp_loop", _loop_runner)
+
+    now = [1000.0]
+    monkeypatch.setattr(mcp_tool.time, "monotonic", lambda: now[0])
+    handler = _make_tool_handler(name, "sensing_status", 5.0)
+
+    # Consecutive timeouts trip the breaker.
+    for _ in range(threshold):
+        parsed = json.loads(handler({}))
+        assert "timed out" in parsed.get("error", "").lower(), parsed
+    assert mcp_tool._server_error_counts[name] == threshold
+
+    # While the breaker is open, calls short-circuit without hitting the
+    # loop runner at all.
+    parsed = json.loads(handler({}))
+    assert "unreachable" in parsed.get("error", "").lower(), parsed
+    assert calls["n"] == threshold
+
+    # Cooldown elapses → next call is a half-open probe, and this time the
+    # loop runner succeeds.
+    now[0] += mcp_tool._CIRCUIT_BREAKER_COOLDOWN_SEC + 1.0
+    parsed = json.loads(handler({}))
+    assert parsed.get("result") == "sensing ok", parsed
+
+    # Recovery path: a successful probe fully closes the breaker.
+    assert mcp_tool._server_error_counts.get(name, 0) == 0
+    assert name not in mcp_tool._server_breaker_opened_at
+
+    # Route restored: an immediate follow-up call goes straight through —
+    # no short-circuit gate, no extra cooldown wait.
+    parsed = json.loads(handler({}))
+    assert parsed.get("result") == "sensing ok", parsed
+    assert calls["n"] == threshold + 2
