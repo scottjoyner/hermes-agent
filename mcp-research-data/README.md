@@ -35,3 +35,25 @@ Common fields:
 
 `tests/test_mcp_research_data_integrity.py` checks these contracts so edits to
 the datasets cannot silently break the aggregates or drop columns.
+
+## Pinned tool catalog and gauntlet cohorts
+
+`tests/test_mcp_gauntlet_catalog_integrity.py` pins what tool surface each row
+was measured against, so a relabelled dataset cannot change the meaning of the
+published numbers:
+
+- Every hard-gauntlet row (`ue_hard_rows.json`, `ue_hard_haiku_rows.json`)
+  records `n_tools_registered == 830`, the full adversarial catalog. Bench rows
+  map `scale` to catalog size: `editor` = 62 tools, `full` = 830 tools, with all
+  three exposure modes (`eager` / `bridge` / `listing`) present in both scales.
+- The two gauntlet cohorts cover the same 10 scenarios x 2 reps. All tasks have
+  `bridge` and `listing` arms; the Opus cohort additionally has an `eager` arm
+  on rep 1 only (50 rows), while Haiku has just the two directly comparable
+  arms (40 rows). Haiku triples are a strict subset of the Opus triples.
+- Ledger shape is fixed: `ue_calls` is a list of tool-name strings,
+  `bridge_calls` is a list of `[verb, query]` pairs, `first_tool` is populated
+  iff `ue_calls` is, `wrong_calls` is bounded by the number of UE calls, and a
+  verdict never regresses (`first_correct` implies `final_correct`; `success`
+  implies a correct final answer, no wrong calls and no error text).
+- The `eager` arm never uses bridge discovery (no `bridge_calls`, no
+  `tool_search` in `ue_calls`), since all tools are exposed up front.
