@@ -19,6 +19,12 @@ MANIFEST = (
 # The only capability backed by committed evidence (source commit 565d4addc).
 READ_ONLY_TOOLS = frozenset({"sensing_status"})
 
+# The only tool-selection section the recovered entry is allowed to declare.
+# A future edit adding e.g. ``always_enabled`` / ``write_tools`` would bypass
+# a check that looks only at ``default_enabled`` and silently enable an
+# unverified (possibly mutating) capability.
+ALLOWED_TOOL_SECTIONS = frozenset({"default_enabled"})
+
 SOURCE_COMMITS = (
     "565d4addc0944a34e79f057de3ecbd62c2be7d14",
     "438c10902860038a105db97ad8fe8614d9b85798",
@@ -55,6 +61,29 @@ def test_sensorgraph_defaults_are_read_only():
     )
     for name in enabled:
         assert not name.startswith(WRITE_MARKERS), f"mutating tool pinned: {name}"
+
+
+def test_sensorgraph_declares_no_other_tool_surface():
+    """No tool section beyond ``default_enabled`` may smuggle in capabilities.
+
+    Pinning only ``default_enabled`` is not enough: a regression could add a
+    second selection key (``always_enabled``, ``write_tools``, ...) that the
+    installer honors while the existing allowlist check never sees it. This
+    guard rejects any undeclared tool surface and re-checks every name under
+    every surviving section against the read-only allowlist.
+    """
+    data = _manifest()
+    tools = data["tools"]
+    assert isinstance(tools, dict)
+    assert set(tools) <= ALLOWED_TOOL_SECTIONS, (
+        f"unrecognized tool surface(s): {set(tools) - ALLOWED_TOOL_SECTIONS}"
+    )
+    for section, names in tools.items():
+        assert isinstance(names, list), f"{section} is not a list"
+        for name in names:
+            assert isinstance(name, str)
+            assert name in READ_ONLY_TOOLS, f"unverified tool in {section}: {name}"
+            assert not name.startswith(WRITE_MARKERS), f"mutating tool in {section}: {name}"
 
 
 def test_sensorgraph_entry_keeps_source_commit_refs():
