@@ -52,8 +52,8 @@ jobs:
           fi
 
           # Split "RUN_ID STATUS" into two vars.
-          RUN_ID="${RUN_ID%% *}"
           STATUS="${RUN_ID##* }"
+          RUN_ID="${RUN_ID%% *}"
 
           echo "Latest CI run: $RUN_ID (status: $STATUS)"
 
