@@ -41,6 +41,68 @@ class TestParseSessionListingArgs:
         )
 
 
+class TestParseSessionListingArgsEdgeCases:
+    """Pure parsing edge cases — no DB and no I/O needed."""
+
+    @pytest.mark.parametrize("alias", ["list", "ls", "browse"])
+    def test_display_aliases_are_noops(self, alias):
+        # Documented display aliases contribute nothing to the parsed result.
+        assert parse_session_listing_args(alias) == (False, False, "", None)
+
+    def test_display_alias_with_flags_and_target(self):
+        # Aliases may be combined with flags before a positional target.
+        assert parse_session_listing_args("list --all my session") == (
+            True, False, "my session", None,
+        )
+
+    def test_flags_are_case_insensitive(self):
+        assert parse_session_listing_args("ALL FULL") == (True, True, "", None)
+
+    def test_long_form_flags(self):
+        assert parse_session_listing_args("--all --full") == (True, True, "", None)
+
+    def test_flag_words_after_target_are_literal(self):
+        # "all" after a positional word stays part of the target/title.
+        assert parse_session_listing_args("my all session") == (
+            False, False, "my all session", None,
+        )
+
+    def test_find_alias_after_target_is_literal(self):
+        assert parse_session_listing_args("deep find notes") == (
+            False, False, "deep find notes", None,
+        )
+
+    def test_quoted_target_is_single_token(self):
+        assert parse_session_listing_args('"My Cool Session"') == (
+            False, False, "My Cool Session", None,
+        )
+
+    def test_quoted_search_query(self):
+        assert parse_session_listing_args('search "foo bar"') == (
+            False, False, "", "foo bar",
+        )
+
+    def test_leading_and_trailing_whitespace(self):
+        assert parse_session_listing_args("   all   full   ") == (True, True, "", None)
+
+    def test_all_flags_before_search(self):
+        # Search inherits flags parsed ahead of it.
+        assert parse_session_listing_args("all full search cod") == (
+            True, True, "", "cod",
+        )
+
+    def test_display_alias_with_full_and_search(self):
+        assert parse_session_listing_args("browse full search an94") == (
+            False, True, "", "an94",
+        )
+
+    def test_quoted_flag_word_still_counts_as_flag(self):
+        # shlex strips quotes, so a quoted "all" is still parsed as the flag.
+        assert parse_session_listing_args('"all" hands meeting') == (
+            True, False, "hands meeting", None,
+        )
+
+
 class TestQuerySessionListingSearch:
     @pytest.fixture
     def db(self, tmp_path):
