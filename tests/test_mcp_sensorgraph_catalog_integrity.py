@@ -5,8 +5,11 @@ of what was recovered from it; these checks stop a later edit from silently
 adding write/mutation capabilities or dropping the source commit refs.
 """
 
+import copy
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 MANIFEST = (
@@ -193,3 +196,59 @@ def test_sensorgraph_declares_no_extra_top_level_surface():
     assert set(data) <= ALLOWED_TOP_LEVEL_KEYS, (
         f"unrecognized catalog section(s): {set(data) - ALLOWED_TOP_LEVEL_KEYS}"
     )
+
+
+def test_sensorgraph_cannot_gain_auth_or_write_capabilities(monkeypatch):
+    """Capability-gain edits must break the contract, not slip in silently.
+
+    The guards above pin the top-level ``auth``, ``tools.default_enabled``,
+    extra tool sections and top-level keys. One concrete drift path is still
+    open: ``transport.auth`` lives inside the allowed ``transport`` section
+    and ``auth`` is not a credential-shaped *key*, so the recursive credential
+    scan cannot see it. A later edit could add network auth there, or append
+    a second (mutating) tool / a ``write_tools`` section, while every guard
+    above stays green.
+
+    This test mocks the manifest reader -- it never touches the committed
+    file, the network or a model -- feeds the whole contract three
+    capability-gain candidates, and requires that each is rejected while the
+    committed entry still satisfies the contract.
+    """
+    committed = _manifest()
+
+    def run_contract(candidate):
+        # Point every guard's file read at the candidate mapping.
+        monkeypatch.setattr(sys.modules[__name__], "_manifest", lambda: candidate)
+        transport = candidate["transport"]
+        assert "auth" not in transport, (
+            f"transport-level auth would add network credentials: {transport!r}"
+        )
+        for check in (
+            test_sensorgraph_entry_is_present_and_valid,
+            test_sensorgraph_defaults_are_read_only,
+            test_sensorgraph_declares_no_other_tool_surface,
+            test_sensorgraph_entry_keeps_source_commit_refs,
+            test_sensorgraph_endpoint_is_operator_supplied,
+            test_sensorgraph_declares_no_credentials,
+            test_sensorgraph_declares_no_extra_top_level_surface,
+        ):
+            check()
+
+    # Baseline: the committed entry still satisfies the entire contract.
+    run_contract(committed)
+
+    drifts = {
+        "network auth under transport": lambda d: d["transport"].update(
+            auth={"type": "oauth2"}
+        ),
+        "second default-enabled tool": lambda d: d["tools"]["default_enabled"].append(
+            "set_graph"
+        ),
+        "write_tools section": lambda d: d["tools"].update(write_tools=["set_graph"]),
+    }
+    for label, apply in drifts.items():
+        candidate = copy.deepcopy(committed)
+        apply(candidate)
+        with pytest.raises(AssertionError) as excinfo:
+            run_contract(candidate)
+        assert str(excinfo.value), f"{label} was rejected without a reason"
