@@ -17,6 +17,7 @@ import pytest
 
 import agent.redact as redact_module
 from hermes_cli._scan_venv_blockers import (
+    _find_flag,
     _redact_sensitive_cmdline,
     main,
 )
@@ -200,3 +201,43 @@ def test_redact_short_flags_not_redacted() -> None:
     raw = "python.exe -m hermes_cli.main serve -t web -p default -k somearg"
     result = _redact_sensitive_cmdline(raw)
     assert result == raw  # short flags pass through unchanged
+
+
+# ---------------------------------------------------------------------------
+# _find_flag — pure helper; no process table, no config, no network
+# ---------------------------------------------------------------------------
+
+
+def test_find_flag_at_start_of_text() -> None:
+    assert _find_flag("--token SECRET", "--token") == 0
+
+
+def test_find_flag_after_space() -> None:
+    text = "python.exe --token SECRET"
+    assert _find_flag(text, "--token") == text.index("--token")
+
+
+def test_find_flag_is_case_insensitive() -> None:
+    text = "python.exe --TOKEN SECRET"
+    assert _find_flag(text, "--token") == text.index("--TOKEN")
+
+
+def test_find_flag_absent_returns_minus_one() -> None:
+    assert _find_flag("python.exe --host 10.0.0.1", "--token") == -1
+
+
+def test_find_flag_ignores_flag_embedded_in_path() -> None:
+    """A path like /some--token-thing must not be treated as the flag."""
+    assert _find_flag("python.exe /some--token-thing", "--token") == -1
+
+
+def test_find_flag_skips_embedded_then_matches_real_flag() -> None:
+    """An embedded occurrence before a real space-delimited flag is skipped."""
+    text = "python.exe /some--token-thing --token SECRET --host 10.0.0.1"
+    assert _find_flag(text, "--token") == text.index(" --token") + 1
+
+
+def test_find_flag_skips_embedded_then_matches_equals_form() -> None:
+    """Same skipping behavior for the ``--flag=value`` form."""
+    text = "python.exe not--api-key=x --api-key=sk-secret serve"
+    assert _find_flag(text, "--api-key=") == text.index(" --api-key=") + 1
