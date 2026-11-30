@@ -433,3 +433,30 @@ def test_sensorgraph_manifest_text_has_no_literal_endpoint():
 
     # Prose about the dead host remains legal.
     assert not has_literal_endpoint("Host x1-370 is unreachable.\n")
+
+
+def test_sensorgraph_manifest_text_never_declares_always_enabled():
+    """The real manifest must contain no ``always_enabled`` key anywhere.
+
+    The guards above reject ``always_enabled`` only in in-memory candidates
+    fed through the mocked ``_manifest`` reader, and only under ``tools``.
+    A future config edit could add the key to the committed YAML at another
+    nesting level (or in a comment/install note) and silently auto-enable an
+    unverified tool while every parsed-section guard stays green. This test
+    reads the real file as plain text (no YAML coercion, no network, no model
+    loads) and rejects the key anywhere in it.
+    """
+    def declares_always_enabled(text):
+        return re.search(r"\balways_enabled\b", text) is not None
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+    assert not declares_always_enabled(committed), (
+        "committed catalog entry declares an always_enabled section"
+    )
+
+    # In-memory negative controls: the key is detected as a YAML key and in
+    # free text, so the guard cannot pass vacuously.
+    assert declares_always_enabled(
+        "tools:\n  always_enabled:\n    - sensing_status\n"
+    )
+    assert declares_always_enabled("# always_enabled was added for convenience\n")
