@@ -6,6 +6,8 @@ adding write/mutation capabilities or dropping the source commit refs.
 """
 
 import copy
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +35,15 @@ SOURCE_COMMITS = (
     "438c10902860038a105db97ad8fe8614d9b85798",
     "356b37dfa71a98d399f44ff73cd2b6d50feed9e9",
 )
+
+# Every provenance ref cited in the manifest text is a full git object id.
+# ``git cat-file`` resolves these against the local object store only.
+SOURCE_SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+
+# A cited ref that is absent from this checkout is acceptable only when its
+# own description says it is external/unverified: x1-370 is unreachable, so
+# such a source cannot be fetched or proven here.
+EXTERNAL_SOURCE_MARKERS = ("external", "unverified")
 
 WRITE_MARKERS = ("set_", "write_", "create_", "delete_", "update_", "ingest", "mutate")
 
@@ -322,3 +333,58 @@ def test_sensorgraph_advertised_tool_set_is_exactly_sensing_status(monkeypatch):
         with pytest.raises(AssertionError) as excinfo:
             run_contract(candidate)
         assert str(excinfo.value), f"{label} was rejected without a reason"
+
+
+def test_sensorgraph_cited_source_refs_resolve_in_checkout():
+    """Every source ref cited in the manifest text must resolve locally.
+
+    The guards above pin ``auth``/``tools`` but never check provenance. A
+    later edit could cite a SHA from the unreachable x1-370 harvest that no
+    commit in this repo contains, leaving an unverifiable citation in a
+    public catalog entry. This test reads the manifest as plain text (no
+    YAML coercion, no network, no model loads) and requires each cited
+    40-hex ref to resolve to a commit object in the local checkout. A ref
+    that does not resolve is accepted only when its own description
+    explicitly marks it external/unverified.
+    """
+    checkout = Path(__file__).resolve().parent.parent
+
+    def resolves(sha):
+        # cat-file reads the local object store; it never contacts a remote.
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return proc.returncode == 0
+
+    def check(text):
+        refs = list(SOURCE_SHA_RE.finditer(text))
+        assert refs, "manifest no longer cites any source commit ref"
+        for match in refs:
+            sha = match.group()
+            if resolves(sha):
+                continue
+            # Only this citation's description may exempt a missing ref; a
+            # marker elsewhere in the file must not silently cover it.
+            description = text[match.end(): match.end() + 200].lower()
+            assert any(marker in description for marker in EXTERNAL_SOURCE_MARKERS), (
+                f"cited source {sha} does not resolve in this checkout "
+                "and is not marked external/unverified"
+            )
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+
+    # Baseline: every ref cited by the committed entry resolves locally.
+    check(committed)
+
+    missing = "f" * 40  # well-formed ref, absent from every checkout
+    assert not resolves(missing)
+
+    # An unmarked, unresolvable citation must be rejected.
+    with pytest.raises(AssertionError, match="does not resolve in this checkout"):
+        check(committed + f"{missing} (harvested from x1-370),\n")
+
+    # The same citation is allowed once explicitly marked external/unverified.
+    check(committed + f"{missing} (external/unverified, x1-370; not in repo),\n")
