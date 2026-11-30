@@ -51,6 +51,16 @@ WRITE_MARKERS = ("set_", "write_", "create_", "delete_", "update_", "ingest", "m
 # supplied by the operator at install time, never baked into a public catalog.
 DEAD_HOST_MARKERS = ("x1-370",)
 
+# Endpoint-shaped text anywhere in the committed file: an explicit URI
+# scheme, a tailnet/MagicDNS host, the dead host with a port, or IPv4:port.
+# Prose mentions of "x1-370" stay legal; only an address that could be wired
+# into a connection is rejected.
+LITERAL_ENDPOINT_RES = (
+    re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://"),
+    re.compile(r"\b[a-zA-Z0-9-]+\.ts\.net\b", re.IGNORECASE),
+    re.compile(r"(?:\bx1-\d+(?::\d+))|(?:\b\d{1,3}(?:\.\d{1,3}){3}:\d+)"),
+)
+
 # Substrings that turn a manifest key into a credential carrier. The entry is
 # committed and public, so no credential field may appear at any nesting level.
 CREDENTIAL_KEY_MARKERS = (
@@ -388,3 +398,38 @@ def test_sensorgraph_cited_source_refs_resolve_in_checkout():
 
     # The same citation is allowed once explicitly marked external/unverified.
     check(committed + f"{missing} (external/unverified, x1-370; not in repo),\n")
+
+
+def test_sensorgraph_manifest_text_has_no_literal_endpoint():
+    """The committed entry must never bake in a tailnet/HTTP endpoint.
+
+    ``test_sensorgraph_endpoint_is_operator_supplied`` checks only the parsed
+    ``transport.url`` placeholder. A literal address could still be added in a
+    comment, in ``post_install`` or in any other text field and silently point
+    operators at the dead x1-370 host or an unauthorized live bridge. This test
+    reads the manifest as plain text (no YAML coercion, no network, no model
+    loads) and rejects any endpoint-shaped address while allowing prose
+    mentions of the dead host.
+    """
+    def has_literal_endpoint(text):
+        return any(pattern.search(text) for pattern in LITERAL_ENDPOINT_RES)
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+    assert not has_literal_endpoint(committed), (
+        "committed catalog entry contains a literal endpoint"
+    )
+
+    # In-memory negative controls: every concrete endpoint shape is detected.
+    for label, text in {
+        "http URL with dead host": "url: http://x1-370:8080\n",
+        "https URL with tailnet host": (
+            "post_install: set https://x1-370.ts.net/mcp\n"
+        ),
+        "bare tailnet host": "# try x1-370.ts.net instead\n",
+        "bare dead-host port": "# reachable at x1-370:8443\n",
+        "IPv4 endpoint": "url: 10.0.0.5:9000\n",
+    }.items():
+        assert has_literal_endpoint(text), f"literal endpoint not detected: {label}"
+
+    # Prose about the dead host remains legal.
+    assert not has_literal_endpoint("Host x1-370 is unreachable.\n")
