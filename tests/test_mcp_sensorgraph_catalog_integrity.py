@@ -5,6 +5,8 @@ of what was recovered from it; these checks stop a later edit from silently
 adding write/mutation capabilities or dropping the source commit refs.
 """
 
+import base64
+import binascii
 import copy
 import re
 import subprocess
@@ -529,3 +531,63 @@ def test_sensorgraph_manifest_text_advertises_exactly_one_tool():
     assert new_section != committed, "new-section negative control did not apply"
     with pytest.raises(AssertionError, match="exactly one tool"):
         check(new_section)
+
+
+def test_sensorgraph_manifest_text_has_no_encoded_endpoint():
+    """The committed entry must not hide an endpoint behind simple encoding.
+
+    ``test_sensorgraph_manifest_text_has_no_literal_endpoint`` rejects only
+    literal shapes (``scheme://``, ``*.ts.net``, ``x1-370:PORT``, IPv4:port).
+    A later edit could smuggle the dead host past that scan by percent-encoding
+    the scheme, base64-encoding the host, or writing a bare port beside the
+    host without a colon. This test reads the committed file as plain text (no
+    YAML coercion, no network, no model loads) and rejects those evasions while
+    keeping the legal prose mention of the dead host.
+    """
+    # Percent-encoded URI scheme/slashes (e.g. ``http%3A%2F%2F``), case
+    # insensitive, with either fully encoded or literal slashes.
+    encoded_scheme = re.compile(r"%3a(?://|%2f%2f)", re.IGNORECASE)
+    # The dead host beside a port with no colon (which the literal guard
+    # already covers), in either order and with an optional "port" word.
+    bare_port = re.compile(
+        r"(?:x1-370[^\S\n]*(?:port[^\S\n]*)?\b\d{2,5}\b"
+        r"|\b\d{2,5}\b[^\S\n]*x1-370)",
+        re.IGNORECASE,
+    )
+    # Base64-looking tokens that decode to a wireable endpoint marker.
+    b64_token = re.compile(r"[A-Za-z0-9+/]{8,}={0,2}")
+    decoded_markers = (b"x1-370", b".ts.net", b"://")
+
+    def has_encoded_endpoint(text):
+        if encoded_scheme.search(text):
+            return True
+        if bare_port.search(text):
+            return True
+        for token in b64_token.findall(text):
+            padded = token + "=" * (-len(token) % 4)
+            try:
+                decoded = base64.b64decode(padded, validate=True)
+            except (binascii.Error, ValueError):
+                continue
+            if any(marker in decoded.lower() for marker in decoded_markers):
+                return True
+        return False
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+    assert not has_encoded_endpoint(committed), (
+        "committed catalog entry contains an encoded endpoint"
+    )
+
+    # In-memory negative controls: each evasion shape is detected, so the
+    # guard cannot pass vacuously against the clean committed text.
+    for label, text in {
+        "percent-encoded scheme": "url: http%3A%2F%2Fx1-370.invalid%2Fmcp\n",
+        "base64 dead host": "# bridge host eDEtMzcw\n",
+        "base64 full URL": "# endpoint aHR0cDovL3gxLTM3MDoxMjM2L21jcA==\n",
+        "bare port after host": "# reachable at x1-370 port 1236\n",
+        "bare port before host": "# on 1236 x1-370\n",
+    }.items():
+        assert has_encoded_endpoint(text), f"encoded endpoint not detected: {label}"
+
+    # Prose about the dead host (no port, no encoding) remains legal.
+    assert not has_encoded_endpoint("Host x1-370 is unreachable.\n")
