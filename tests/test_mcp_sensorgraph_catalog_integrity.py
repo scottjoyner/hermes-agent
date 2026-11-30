@@ -460,3 +460,72 @@ def test_sensorgraph_manifest_text_never_declares_always_enabled():
         "tools:\n  always_enabled:\n    - sensing_status\n"
     )
     assert declares_always_enabled("# always_enabled was added for convenience\n")
+
+
+def test_sensorgraph_manifest_text_advertises_exactly_one_tool():
+    """The committed manifest must advertise exactly one tool in raw text.
+
+    The parsed-section guards above rely on YAML coercion and a mocked
+    ``_manifest`` reader, and the text guards check only specific keys
+    (``always_enabled``) or endpoint shapes. None of them counts the tools an
+    operator is actually offered. A later edit could slip a second tool into
+    ``tools:`` -- under ``default_enabled`` or a brand-new selection key --
+    while every existing guard stays green. This test reads the committed
+    file as plain text (no YAML coercion, no network, no model loads), counts
+    the list-item tool entries under ``tools:``, and requires the count to be
+    exactly one and the name to be ``sensing_status``. In-memory negative
+    controls prove that adding a second tool entry anywhere under ``tools:``
+    breaks the count guard.
+    """
+    def advertised_tool_names(text):
+        """Return names listed as YAML list items under the ``tools:`` section."""
+        names = []
+        in_tools = False
+        for line in text.splitlines():
+            if re.match(r"^tools:\s*$", line):
+                in_tools = True
+                continue
+            if in_tools:
+                # A new top-level key (no leading whitespace) ends the block.
+                if line and not line[0].isspace():
+                    break
+                match = re.match(r"^\s+-\s+(\S+)\s*$", line)
+                if match:
+                    names.append(match.group(1))
+        return names
+
+    def check(text):
+        names = advertised_tool_names(text)
+        assert names, "no advertised tool entries found in manifest text"
+        assert len(names) == 1, (
+            f"committed manifest must advertise exactly one tool, "
+            f"found {len(names)}: {names!r}"
+        )
+        assert set(names) == READ_ONLY_TOOLS, (
+            f"advertised tool drifted: {names!r}"
+        )
+        return names
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+
+    # Baseline: the committed entry advertises exactly one read-only tool.
+    assert check(committed) == ["sensing_status"]
+
+    # In-memory negative controls: a second tool under the existing section,
+    # and a second tool under a newly added selection section, both widen the
+    # raw-text count and must be rejected.
+    in_default = committed.replace(
+        "    - sensing_status\n",
+        "    - sensing_status\n    - graph_status\n",
+    )
+    assert in_default != committed, "default_enabled negative control did not apply"
+    with pytest.raises(AssertionError, match="exactly one tool"):
+        check(in_default)
+
+    new_section = committed.replace(
+        "post_install: |",
+        "  always_enabled:\n    - graph_status\npost_install: |",
+    )
+    assert new_section != committed, "new-section negative control did not apply"
+    with pytest.raises(AssertionError, match="exactly one tool"):
+        check(new_section)
