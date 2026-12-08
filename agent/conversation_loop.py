@@ -2099,6 +2099,22 @@ def run_conversation(
                     _original_api_kwargs = dict(api_kwargs)
                     _llm_middleware_trace = []
 
+                # Local Strata exposes server-side runtime receipts. Carry the
+                # already-persisted Hermes API request ID to that trusted local
+                # endpoint so its engine receipts can be joined back to this
+                # session without exporting prompt content.
+                try:
+                    from agent.transports.strata_correlation import apply_strata_request_correlation
+
+                    api_kwargs = apply_strata_request_correlation(
+                        api_kwargs,
+                        provider=agent.provider,
+                        base_url=agent.base_url,
+                        api_request_id=api_request_id,
+                    )
+                except Exception:
+                    pass  # Correlation is additive; it must never break inference.
+
                 try:
                     from hermes_cli.lifecycle import (
                         has_hook,
