@@ -2221,6 +2221,28 @@ def run_conversation(
                         _use_streaming = False
 
                 def _perform_api_call(next_api_kwargs):
+                    # Persist a native, content-free witness for this exact
+                    # physical dispatch before attaching its local Strata claim.
+                    # The server receipt remains unverified until the publisher
+                    # independently joins this witness to the same claim digest.
+                    try:
+                        from agent.transports.strata_witness import prepare_dispatch
+                        from hermes_constants import get_hermes_home
+
+                        next_api_kwargs, _ = prepare_dispatch(
+                            next_api_kwargs,
+                            home=get_hermes_home(),
+                            session=str(agent.session_id or ""),
+                            turn=turn_id,
+                            request_id=api_request_id,
+                            provider=agent.provider,
+                            endpoint=agent.base_url,
+                            model=agent.model,
+                            api_mode=agent.api_mode,
+                        )
+                    except Exception:
+                        # Correlation is additive and must never break inference.
+                        pass
                     if agent.api_mode == "codex_responses":
                         next_api_kwargs = agent._get_transport().preflight_kwargs(
                             next_api_kwargs,
