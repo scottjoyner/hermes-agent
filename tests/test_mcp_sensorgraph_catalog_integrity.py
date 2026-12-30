@@ -6,6 +6,8 @@ adding write/mutation capabilities or dropping the source commit refs.
 """
 
 import copy
+import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,11 +36,30 @@ SOURCE_COMMITS = (
     "356b37dfa71a98d399f44ff73cd2b6d50feed9e9",
 )
 
+# Every provenance ref cited in the manifest text is a full git object id.
+# ``git cat-file`` resolves these against the local object store only.
+SOURCE_SHA_RE = re.compile(r"\b[0-9a-f]{40}\b")
+
+# A cited ref that is absent from this checkout is acceptable only when its
+# own description says it is external/unverified: x1-370 is unreachable, so
+# such a source cannot be fetched or proven here.
+EXTERNAL_SOURCE_MARKERS = ("external", "unverified")
+
 WRITE_MARKERS = ("set_", "write_", "create_", "delete_", "update_", "ingest", "mutate")
 
 # The recovered entry points at an unreachable host. Its address must be
 # supplied by the operator at install time, never baked into a public catalog.
 DEAD_HOST_MARKERS = ("x1-370",)
+
+# Endpoint-shaped text anywhere in the committed file: an explicit URI
+# scheme, a tailnet/MagicDNS host, the dead host with a port, or IPv4:port.
+# Prose mentions of "x1-370" stay legal; only an address that could be wired
+# into a connection is rejected.
+LITERAL_ENDPOINT_RES = (
+    re.compile(r"\b[a-zA-Z][a-zA-Z0-9+.-]*://"),
+    re.compile(r"\b[a-zA-Z0-9-]+\.ts\.net\b", re.IGNORECASE),
+    re.compile(r"(?:\bx1-\d+(?::\d+))|(?:\b\d{1,3}(?:\.\d{1,3}){3}:\d+)"),
+)
 
 # Substrings that turn a manifest key into a credential carrier. The entry is
 # committed and public, so no credential field may appear at any nesting level.
@@ -252,3 +273,259 @@ def test_sensorgraph_cannot_gain_auth_or_write_capabilities(monkeypatch):
         with pytest.raises(AssertionError) as excinfo:
             run_contract(candidate)
         assert str(excinfo.value), f"{label} was rejected without a reason"
+
+
+def test_sensorgraph_advertised_tool_set_is_exactly_sensing_status(monkeypatch):
+    """Pin the advertised tool set itself, not just its allowlisted subset.
+
+    The guards above check subsets (``enabled <= READ_ONLY_TOOLS``) and
+    section names, but never assert the exact set of tools an operator is
+    offered. A later edit could add a second, innocuous-looking tool under a
+    future ``always_enabled`` selection key -- which the current manifest
+    loader silently ignores -- while leaving ``default_enabled`` untouched and
+    every existing guard green.
+
+    This test reads the committed manifest as text through the shared reader
+    (no network, file edits or model loads), asserts the advertised set is
+    exactly ``{"sensing_status"}``, and proves with in-memory candidates that
+    an ``always_enabled`` section or any second advertised tool breaks the
+    contract.
+    """
+    committed = _manifest()
+
+    def advertised(data):
+        tools = data["tools"]
+        assert isinstance(tools, dict), f"tools must be a mapping: {tools!r}"
+        assert set(tools) <= ALLOWED_TOOL_SECTIONS, (
+            f"unrecognized tool-selection section(s): "
+            f"{set(tools) - ALLOWED_TOOL_SECTIONS}"
+        )
+        names = []
+        for section, section_names in tools.items():
+            assert isinstance(section_names, list), f"{section} is not a list"
+            names.extend(section_names)
+        return names
+
+    def run_contract(candidate):
+        # Point the guards' file read at this in-memory candidate.
+        monkeypatch.setattr(sys.modules[__name__], "_manifest", lambda: candidate)
+        test_sensorgraph_defaults_are_read_only()
+        test_sensorgraph_declares_no_other_tool_surface()
+        names = advertised(candidate)
+        assert len(names) == len(READ_ONLY_TOOLS), (
+            f"advertised tool set widened: {names!r}"
+        )
+        assert set(names) == READ_ONLY_TOOLS, (
+            f"advertised tool set drifted: {set(names) - READ_ONLY_TOOLS}"
+        )
+        assert "always_enabled" not in candidate["tools"], (
+            "always_enabled would advertise tools outside the default set"
+        )
+        return names
+
+    # Baseline: the committed entry advertises exactly one read-only tool.
+    assert run_contract(committed) == ["sensing_status"]
+
+    drifts = {
+        "always_enabled advertising the known tool": lambda d: d["tools"].update(
+            always_enabled=["sensing_status"]
+        ),
+        "always_enabled advertising a second tool": lambda d: d["tools"].update(
+            always_enabled=["graph_status"]
+        ),
+        "second default-enabled tool": lambda d: d["tools"]["default_enabled"].append(
+            "graph_status"
+        ),
+    }
+    for label, apply in drifts.items():
+        candidate = copy.deepcopy(committed)
+        apply(candidate)
+        with pytest.raises(AssertionError) as excinfo:
+            run_contract(candidate)
+        assert str(excinfo.value), f"{label} was rejected without a reason"
+
+
+def test_sensorgraph_cited_source_refs_resolve_in_checkout():
+    """Every source ref cited in the manifest text must resolve locally.
+
+    The guards above pin ``auth``/``tools`` but never check provenance. A
+    later edit could cite a SHA from the unreachable x1-370 harvest that no
+    commit in this repo contains, leaving an unverifiable citation in a
+    public catalog entry. This test reads the manifest as plain text (no
+    YAML coercion, no network, no model loads) and requires each cited
+    40-hex ref to resolve to a commit object in the local checkout. A ref
+    that does not resolve is accepted only when its own description
+    explicitly marks it external/unverified.
+    """
+    checkout = Path(__file__).resolve().parent.parent
+
+    def resolves(sha):
+        # cat-file reads the local object store; it never contacts a remote.
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        return proc.returncode == 0
+
+    def check(text):
+        refs = list(SOURCE_SHA_RE.finditer(text))
+        assert refs, "manifest no longer cites any source commit ref"
+        for match in refs:
+            sha = match.group()
+            if resolves(sha):
+                continue
+            # Only this citation's description may exempt a missing ref; a
+            # marker elsewhere in the file must not silently cover it.
+            description = text[match.end(): match.end() + 200].lower()
+            assert any(marker in description for marker in EXTERNAL_SOURCE_MARKERS), (
+                f"cited source {sha} does not resolve in this checkout "
+                "and is not marked external/unverified"
+            )
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+
+    # Baseline: every ref cited by the committed entry resolves locally.
+    check(committed)
+
+    missing = "f" * 40  # well-formed ref, absent from every checkout
+    assert not resolves(missing)
+
+    # An unmarked, unresolvable citation must be rejected.
+    with pytest.raises(AssertionError, match="does not resolve in this checkout"):
+        check(committed + f"{missing} (harvested from x1-370),\n")
+
+    # The same citation is allowed once explicitly marked external/unverified.
+    check(committed + f"{missing} (external/unverified, x1-370; not in repo),\n")
+
+
+def test_sensorgraph_manifest_text_has_no_literal_endpoint():
+    """The committed entry must never bake in a tailnet/HTTP endpoint.
+
+    ``test_sensorgraph_endpoint_is_operator_supplied`` checks only the parsed
+    ``transport.url`` placeholder. A literal address could still be added in a
+    comment, in ``post_install`` or in any other text field and silently point
+    operators at the dead x1-370 host or an unauthorized live bridge. This test
+    reads the manifest as plain text (no YAML coercion, no network, no model
+    loads) and rejects any endpoint-shaped address while allowing prose
+    mentions of the dead host.
+    """
+    def has_literal_endpoint(text):
+        return any(pattern.search(text) for pattern in LITERAL_ENDPOINT_RES)
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+    assert not has_literal_endpoint(committed), (
+        "committed catalog entry contains a literal endpoint"
+    )
+
+    # In-memory negative controls: every concrete endpoint shape is detected.
+    for label, text in {
+        "http URL with dead host": "url: http://x1-370:8080\n",
+        "https URL with tailnet host": (
+            "post_install: set https://x1-370.ts.net/mcp\n"
+        ),
+        "bare tailnet host": "# try x1-370.ts.net instead\n",
+        "bare dead-host port": "# reachable at x1-370:8443\n",
+        "IPv4 endpoint": "url: 10.0.0.5:9000\n",
+    }.items():
+        assert has_literal_endpoint(text), f"literal endpoint not detected: {label}"
+
+    # Prose about the dead host remains legal.
+    assert not has_literal_endpoint("Host x1-370 is unreachable.\n")
+
+
+def test_sensorgraph_manifest_text_never_declares_always_enabled():
+    """The real manifest must contain no ``always_enabled`` key anywhere.
+
+    The guards above reject ``always_enabled`` only in in-memory candidates
+    fed through the mocked ``_manifest`` reader, and only under ``tools``.
+    A future config edit could add the key to the committed YAML at another
+    nesting level (or in a comment/install note) and silently auto-enable an
+    unverified tool while every parsed-section guard stays green. This test
+    reads the real file as plain text (no YAML coercion, no network, no model
+    loads) and rejects the key anywhere in it.
+    """
+    def declares_always_enabled(text):
+        return re.search(r"\balways_enabled\b", text) is not None
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+    assert not declares_always_enabled(committed), (
+        "committed catalog entry declares an always_enabled section"
+    )
+
+    # In-memory negative controls: the key is detected as a YAML key and in
+    # free text, so the guard cannot pass vacuously.
+    assert declares_always_enabled(
+        "tools:\n  always_enabled:\n    - sensing_status\n"
+    )
+    assert declares_always_enabled("# always_enabled was added for convenience\n")
+
+
+def test_sensorgraph_manifest_text_advertises_exactly_one_tool():
+    """The committed manifest must advertise exactly one tool in raw text.
+
+    The parsed-section guards above rely on YAML coercion and a mocked
+    ``_manifest`` reader, and the text guards check only specific keys
+    (``always_enabled``) or endpoint shapes. None of them counts the tools an
+    operator is actually offered. A later edit could slip a second tool into
+    ``tools:`` -- under ``default_enabled`` or a brand-new selection key --
+    while every existing guard stays green. This test reads the committed
+    file as plain text (no YAML coercion, no network, no model loads), counts
+    the list-item tool entries under ``tools:``, and requires the count to be
+    exactly one and the name to be ``sensing_status``. In-memory negative
+    controls prove that adding a second tool entry anywhere under ``tools:``
+    breaks the count guard.
+    """
+    def advertised_tool_names(text):
+        """Return names listed as YAML list items under the ``tools:`` section."""
+        names = []
+        in_tools = False
+        for line in text.splitlines():
+            if re.match(r"^tools:\s*$", line):
+                in_tools = True
+                continue
+            if in_tools:
+                # A new top-level key (no leading whitespace) ends the block.
+                if line and not line[0].isspace():
+                    break
+                match = re.match(r"^\s+-\s+(\S+)\s*$", line)
+                if match:
+                    names.append(match.group(1))
+        return names
+
+    def check(text):
+        names = advertised_tool_names(text)
+        assert names, "no advertised tool entries found in manifest text"
+        assert len(names) == 1, (
+            f"committed manifest must advertise exactly one tool, "
+            f"found {len(names)}: {names!r}"
+        )
+        assert set(names) == READ_ONLY_TOOLS, (
+            f"advertised tool drifted: {names!r}"
+        )
+        return names
+
+    committed = MANIFEST.read_text(encoding="utf-8")
+
+    # Baseline: the committed entry advertises exactly one read-only tool.
+    assert check(committed) == ["sensing_status"]
+
+    # In-memory negative controls: a second tool under the existing section,
+    # and a second tool under a newly added selection section, both widen the
+    # raw-text count and must be rejected.
+    in_default = committed.replace(
+        "    - sensing_status\n",
+        "    - sensing_status\n    - graph_status\n",
+    )
+    assert in_default != committed, "default_enabled negative control did not apply"
+    with pytest.raises(AssertionError, match="exactly one tool"):
+        check(in_default)
+
+    new_section = committed.replace(
+        "post_install: |",
+        "  always_enabled:\n    - graph_status\npost_install: |",
+    )
+    assert new_section != committed, "new-section negative control did not apply"
+    with pytest.raises(AssertionError, match="exactly one tool"):
+        check(new_section)
